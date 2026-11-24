@@ -18,6 +18,21 @@ DEFAULT_TIMEOUT = 1.0
 DEFAULT_THREADS = 300
 THREADS_CAP     = 500
 
+def _validate_timeout(timeout: float) -> float:
+    """Require a positive, finite per-port timeout."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError("Timeout must be a positive number of seconds.")
+    value = float(timeout)
+    if value != value or value == float("inf") or value <= 0:
+        raise ValueError("Timeout must be a positive, finite number of seconds.")
+    return value
+
+def _validate_threads(threads: int) -> int:
+    """Require a thread count of at least 1."""
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        raise ValueError("Thread count must be an integer of at least 1.")
+    return threads
+
 # ── Port profiles ─────────────────────────────────────────────────────
 
 PROFILES: dict[str, list[int]] = {
@@ -242,6 +257,8 @@ def _scan_host(
     max_threads:   int,
     show_filtered: bool = False,
 ) -> ScanResult:
+    timeout = _validate_timeout(timeout)
+    max_threads = _validate_threads(max_threads)
     scan  = ScanResult(target=display, target_ip=ip, ports=port_list)
     total = len(port_list)
     _print_header(scan, total)
@@ -334,7 +351,7 @@ def _print_summary(scan: ScanResult) -> None:
 
 # ── CLI ───────────────────────────────────────────────────────────────
 
-if __name__ == "__main__":
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scan",
         description="TCP port scanner — threaded, with banner grabbing, "
@@ -359,9 +376,15 @@ if __name__ == "__main__":
                         help="Print filtered (timed-out) ports during scan")
     parser.add_argument("-o", "--output",       default=None,
                         help="Save report; format inferred from extension (.json or .txt)")
+    return parser
 
-    args = parser.parse_args()
+
+def main(argv=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
     try:
+        timeout = _validate_timeout(args.timeout)
+        threads = _validate_threads(args.threads)
         port_list = _resolve_ports(
             args.profile,
             *(args.range or (None, None)),
@@ -370,18 +393,23 @@ if __name__ == "__main__":
         targets = _resolve_targets(args.target)
 
         if len(targets) > 1:
-            results = scan_network(args.target, port_list, args.timeout, args.threads)
+            results = scan_network(args.target, port_list, timeout, threads)
             if args.output and results:
                 results[0].save(args.output)
         else:
             display, ip = targets[0]
             result = _scan_host(display, ip, port_list,
-                                args.timeout, args.threads, args.show_filtered)
+                                timeout, threads, args.show_filtered)
             if args.output:
                 result.save(args.output)
+        return 0
     except ValueError as e:
         print(f"\n  Error: {e}", file=sys.stderr)
-        sys.exit(1)
+        return 1
     except KeyboardInterrupt:
         print("\n  Scan interrupted.")
-        sys.exit(0)
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

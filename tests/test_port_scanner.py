@@ -1,0 +1,171 @@
+import errno
+import json
+from unittest.mock import patch
+
+import pytest
+
+import port_scanner as ps
+
+
+def test_resolve_ports_profile():
+    ports = ps._resolve_ports(profile="web")
+    assert 80 in ports and 443 in ports
+    assert ports == ps.PROFILES["web"]
+
+
+def test_resolve_ports_explicit_sorted_and_unique():
+    assert ps._resolve_ports(ports=[443, 80, 80, 22]) == [22, 80, 443]
+
+
+def test_resolve_ports_range():
+    assert ps._resolve_ports(start=2, end=4) == [2, 3, 4]
+
+
+@pytest.mark.parametrize(
+    "kwargs, match",
+    [
+        ({"ports": [0]}, "out of range"),
+        ({"ports": [65536]}, "out of range"),
+        ({"start": 20, "end": 10}, "1 ≤ start ≤ end ≤ 65535"),
+        ({"start": 0, "end": 10}, "1 ≤ start ≤ end ≤ 65535"),
+        ({}, "Specify --profile"),
+        ({"profile": "nope"}, "Unknown profile"),
+    ],
+)
+def test_resolve_ports_rejects_invalid(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        ps._resolve_ports(**kwargs)
+
+
+def test_resolve_targets_single_ip_and_cidr():
+    assert ps._resolve_targets("192.0.2.10") == [("192.0.2.10", "192.0.2.10")]
+    # /30 has two usable hosts
+    assert ps._resolve_targets("192.0.2.0/30") == [
+        ("192.0.2.1", "192.0.2.1"),
+        ("192.0.2.2", "192.0.2.2"),
+    ]
+    # /32 has no "usable hosts" list, so the address itself is used
+    assert ps._resolve_targets("192.0.2.10/32") == [("192.0.2.10", "192.0.2.10")]
+
+
+def test_resolve_targets_hostname(monkeypatch):
+    monkeypatch.setattr(ps.socket, "gethostbyname", lambda name: "203.0.113.5")
+    assert ps._resolve_targets("example.test") == [("example.test", "203.0.113.5")]
+
+
+def test_resolve_targets_unresolvable(monkeypatch):
+    def fail(name):
+        raise socket_error(name)
+
+    def socket_error(name):
+        raise ps.socket.gaierror(ps.socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr(ps.socket, "gethostbyname", fail)
+    with pytest.raises(ValueError, match="Could not resolve"):
+        ps._resolve_targets("no-such-host.invalid")
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf")])
+def test_validate_timeout_rejects_non_positive(timeout):
+    with pytest.raises(ValueError, match="Timeout"):
+        ps._validate_timeout(timeout)
+
+
+def test_validate_timeout_accepts_positive():
+    assert ps._validate_timeout(0.5) == 0.5
+    assert ps._validate_timeout(2) == 2.0
+
+
+@pytest.mark.parametrize("threads", [0, -3, True, 1.5, "2"])
+def test_validate_threads_rejects_invalid(threads):
+    with pytest.raises(ValueError, match="Thread"):
+        ps._validate_threads(threads)
+
+
+def test_validate_threads_accepts_positive_int():
+    assert ps._validate_threads(1) == 1
+    assert ps._validate_threads(16) == 16
+
+
+def test_scan_one_open_closed_filtered(monkeypatch):
+    class FakeSocket:
+        def __init__(self, *args, **kwargs):
+            self._err = None
+
+        def settimeout(self, t):
+            self.timeout = t
+
+        def connect_ex(self, addr):
+            ip, port = addr
+            if port == 80:
+                return 0
+            if port == 81:
+                return errno.ECONNREFUSED
+            return errno.ETIMEDOUT
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(ps.socket, "socket", FakeSocket)
+    monkeypatch.setattr(ps, "_get_service", lambda port: "http" if port == 80 else "?")
+    monkeypatch.setattr(ps, "_grab_banner", lambda ip, port, timeout: "Apache")
+
+    opened = ps._scan_one("192.0.2.10", 80, 0.1)
+    assert opened.state == ps.PortState.OPEN
+    assert opened.service == "http"
+    assert opened.banner == "Apache"
+
+    closed = ps._scan_one("192.0.2.10", 81, 0.1)
+    assert closed.state == ps.PortState.CLOSED
+    assert closed.banner == ""
+
+    filtered = ps._scan_one("192.0.2.10", 82, 0.1)
+    assert filtered.state == ps.PortState.FILTERED
+
+
+def test_scan_result_save_json_and_text(tmp_path):
+    from datetime import datetime
+
+    scan = ps.ScanResult(
+        target="192.0.2.10",
+        target_ip="192.0.2.10",
+        ports=[22, 80],
+        started_at=datetime(2026, 1, 1, 0, 0, 0),
+        finished_at=datetime(2026, 1, 1, 0, 0, 1),
+        results=[
+            ps.PortResult(22, ps.PortState.OPEN, service="ssh", banner="OpenSSH"),
+            ps.PortResult(80, ps.PortState.CLOSED),
+        ],
+    )
+    json_path = tmp_path / "report.json"
+    scan.save(str(json_path))
+    data = json.loads(json_path.read_text())
+    assert data["summary"]["open"] == 1
+    assert data["open_ports"][0]["port"] == 22
+    assert "SSH" in data["open_ports"][0]["risk_hint"]
+
+    text_path = tmp_path / "report.txt"
+    scan.save(str(text_path))
+    text = text_path.read_text()
+    assert "Port Scan Report" in text
+    assert "22" in text and "OpenSSH" in text
+    assert "80" not in text  # closed ports are omitted from the text report
+
+
+def test_main_rejects_bad_timeout_and_threads():
+    assert ps.main(["192.0.2.10", "--ports", "80", "-t", "0"]) == 1
+    assert ps.main(["192.0.2.10", "--ports", "80", "-t", "-1"]) == 1
+    assert ps.main(["192.0.2.10", "--ports", "80", "-T", "0"]) == 1
+
+
+def test_main_rejects_bad_ports():
+    assert ps.main(["192.0.2.10", "--ports", "70000"]) == 1
+    assert ps.main(["192.0.2.10", "--range", "20", "10"]) == 1
+
+
+def test_parser_requires_a_port_selection():
+    with pytest.raises(SystemExit):
+        ps.build_parser().parse_args(["192.0.2.10"])
