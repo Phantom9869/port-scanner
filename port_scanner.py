@@ -8,7 +8,7 @@ import ipaddress
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
@@ -41,11 +41,18 @@ def _validate_max_hosts(max_hosts: int) -> int:
     return max_hosts
 
 def _usable_host_count(net: ipaddress._BaseNetwork) -> int:
-    """How many addresses _resolve_targets would scan for this network."""
+    """How many addresses _resolve_targets would scan for this network.
+
+    IPv4 networks exclude the network and broadcast addresses except for
+    /31 and /32. IPv6 has no broadcast, so everything but the network
+    address is included, except /127 which yields both addresses.
+    """
     if net.num_addresses == 1:
         return 1
     if net.num_addresses == 2:
         return 2
+    if net.version == 6:
+        return int(net.num_addresses) - 1
     return int(net.num_addresses) - 2
 
 # ── Port profiles ─────────────────────────────────────────────────────
@@ -127,7 +134,7 @@ class ScanResult:
     target:      str
     target_ip:   str
     ports:       list[int]        # actual list scanned — may be non-contiguous
-    started_at:  datetime = field(default_factory=datetime.now)
+    started_at:  datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     finished_at: datetime | None = None
     results:     list[PortResult] = field(default_factory=list)
 
@@ -211,6 +218,11 @@ def save_results(results: list["ScanResult"], path: str) -> None:
 
 # ── Scanning helpers ──────────────────────────────────────────────────
 
+def _ip_family(ip: str) -> int:
+    """AF_INET or AF_INET6 for a literal address."""
+    return socket.AF_INET6 if ipaddress.ip_address(ip).version == 6 else socket.AF_INET
+
+
 def _get_service(port: int) -> str:
     try:
         return socket.getservbyport(port, "tcp")
@@ -219,7 +231,7 @@ def _get_service(port: int) -> str:
 
 def _grab_banner(ip: str, port: int, timeout: float) -> str:
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        with socket.socket(_ip_family(ip), socket.SOCK_STREAM) as s:
             s.settimeout(timeout)
             s.connect((ip, port))
             try:
@@ -236,7 +248,7 @@ _CONN_REFUSED = {errno.ECONNREFUSED, 10061}  # 10061 = WSAECONNREFUSED on Window
 
 def _scan_one(ip: str, port: int, timeout: float) -> PortResult:
     """Scan one TCP port. Distinguishes open / closed (RST) / filtered (timeout)."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    with socket.socket(_ip_family(ip), socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
         err = s.connect_ex((ip, port))
 
@@ -297,10 +309,23 @@ def _resolve_targets(
         hosts = list(net.hosts()) or [net.network_address]
         return [(str(h), str(h)) for h in hosts]
     try:
-        ip = socket.gethostbyname(target)
-        return [(target, ip)]
+        infos = socket.getaddrinfo(target, None, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
         raise ValueError(f"Could not resolve '{target}': {exc}") from exc
+    seen = set()
+    ips = []
+    for info in infos:
+        ip = info[4][0]
+        if ip not in seen:
+            seen.add(ip)
+            ips.append(ip)
+    if not ips:
+        raise ValueError(f"Could not resolve '{target}'")
+    def _version(ip: str) -> int:
+        return ipaddress.ip_address(ip.split("%", 1)[0]).version
+    v4 = [ip for ip in ips if _version(ip) == 4]
+    v6 = [ip for ip in ips if _version(ip) == 6]
+    return [(target, (v4 or v6)[0])]
 
 # ── Core ──────────────────────────────────────────────────────────────
 
@@ -337,7 +362,7 @@ def _scan_host(
                 print(f"  {done}/{total}  ({pct}%)…", end="\r", flush=True)
 
     print()
-    scan.finished_at = datetime.now()
+    scan.finished_at = datetime.now(timezone.utc)
     scan.results.sort(key=lambda r: r.port)
     _print_summary(scan)
     return scan

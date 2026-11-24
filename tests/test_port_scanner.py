@@ -49,18 +49,18 @@ def test_resolve_targets_single_ip_and_cidr():
 
 
 def test_resolve_targets_hostname(monkeypatch):
-    monkeypatch.setattr(ps.socket, "gethostbyname", lambda name: "203.0.113.5")
+    def fake_getaddrinfo(name, port, type=0):
+        return [(ps.socket.AF_INET, ps.socket.SOCK_STREAM, 0, "", ("203.0.113.5", 0))]
+
+    monkeypatch.setattr(ps.socket, "getaddrinfo", fake_getaddrinfo)
     assert ps._resolve_targets("example.test") == [("example.test", "203.0.113.5")]
 
 
 def test_resolve_targets_unresolvable(monkeypatch):
-    def fail(name):
-        raise socket_error(name)
-
-    def socket_error(name):
+    def fail(*args, **kwargs):
         raise ps.socket.gaierror(ps.socket.EAI_NONAME, "Name or service not known")
 
-    monkeypatch.setattr(ps.socket, "gethostbyname", fail)
+    monkeypatch.setattr(ps.socket, "getaddrinfo", fail)
     with pytest.raises(ValueError, match="Could not resolve"):
         ps._resolve_targets("no-such-host.invalid")
 
@@ -258,3 +258,76 @@ def test_main_rejects_a_cidr_above_the_host_cap():
     assert ps.main(["10.0.0.0/16", "--profile", "web"]) == 1
     assert ps.main(["192.0.2.0/29", "--ports", "22", "--max-hosts", "2"]) == 1
     assert ps.main(["192.0.2.0/29", "--ports", "22", "--max-hosts", "0"]) == 1
+
+
+def test_resolve_targets_ipv6_literal_and_cidr():
+    assert ps._resolve_targets("::1") == [("::1", "::1")]
+    assert ps._resolve_targets("2001:db8::1") == [("2001:db8::1", "2001:db8::1")]
+    # IPv6 has no broadcast, so /126 yields 3 addresses (all but ::0)
+    hosts = ps._resolve_targets("2001:db8::/126")
+    assert len(hosts) == 3
+    assert hosts[0][1] == "2001:db8::1"
+
+
+def test_resolve_targets_ipv6_hostname(monkeypatch):
+    def fake_getaddrinfo(name, port, type=0):
+        return [
+            (ps.socket.AF_INET6, ps.socket.SOCK_STREAM, 0, "", ("2001:db8::10", 0, 0, 0)),
+        ]
+
+    monkeypatch.setattr(ps.socket, "getaddrinfo", fake_getaddrinfo)
+    assert ps._resolve_targets("ipv6.test") == [("ipv6.test", "2001:db8::10")]
+
+
+def test_resolve_targets_prefers_ipv4_when_both_exist(monkeypatch):
+    def fake_getaddrinfo(name, port, type=0):
+        return [
+            (ps.socket.AF_INET6, ps.socket.SOCK_STREAM, 0, "", ("2001:db8::1", 0, 0, 0)),
+            (ps.socket.AF_INET, ps.socket.SOCK_STREAM, 0, "", ("203.0.113.9", 0)),
+        ]
+
+    monkeypatch.setattr(ps.socket, "getaddrinfo", fake_getaddrinfo)
+    assert ps._resolve_targets("dual.test") == [("dual.test", "203.0.113.9")]
+
+
+def test_scan_one_uses_ipv6_sockets(monkeypatch):
+    seen = {}
+
+    class FakeSocket:
+        def __init__(self, family, typ):
+            seen["family"] = family
+
+        def settimeout(self, t):
+            pass
+
+        def connect_ex(self, addr):
+            seen["addr"] = addr
+            return 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(ps.socket, "socket", FakeSocket)
+    monkeypatch.setattr(ps, "_get_service", lambda port: "http")
+    monkeypatch.setattr(ps, "_grab_banner", lambda ip, port, timeout: "")
+    result = ps._scan_one("2001:db8::1", 80, 0.1)
+    assert result.state == ps.PortState.OPEN
+    assert seen["family"] == ps.socket.AF_INET6
+    assert seen["addr"][0] == "2001:db8::1"
+
+
+def test_scan_timestamps_are_utc():
+    from datetime import timezone
+
+    scan = ps.ScanResult(target="192.0.2.10", target_ip="192.0.2.10", ports=[80])
+    assert scan.started_at.tzinfo is timezone.utc
+
+
+def test_wide_ipv6_cidr_is_refused():
+    # /120 has 255 usable addresses (256 - network), just inside the cap
+    assert len(ps._resolve_targets("2001:db8::/120")) == 255
+    with pytest.raises(ValueError, match="the limit is 256"):
+        ps._resolve_targets("2001:db8::/119")
