@@ -169,3 +169,92 @@ def test_main_rejects_bad_ports():
 def test_parser_requires_a_port_selection():
     with pytest.raises(SystemExit):
         ps.build_parser().parse_args(["192.0.2.10"])
+
+
+def test_wide_cidr_is_refused_before_it_is_expanded():
+    with pytest.raises(ValueError, match="the limit is 256"):
+        ps._resolve_targets("10.0.0.0/16")
+    # A /24 is 254 hosts, just inside the default cap
+    hosts = ps._resolve_targets("192.0.2.0/24")
+    assert len(hosts) == 254
+
+
+def test_max_hosts_can_be_raised_or_tightened():
+    # /29 has 6 usable hosts
+    hosts = ps._resolve_targets("192.0.2.0/29", max_hosts=6)
+    assert len(hosts) == 6
+    with pytest.raises(ValueError, match="the limit is 2"):
+        ps._resolve_targets("192.0.2.0/29", max_hosts=2)
+    with pytest.raises(ValueError, match="Host limit"):
+        ps._resolve_targets("192.0.2.10", max_hosts=0)
+
+
+def test_save_results_writes_all_hosts(tmp_path):
+    from datetime import datetime
+
+    def make(ip, port):
+        return ps.ScanResult(
+            target=ip,
+            target_ip=ip,
+            ports=[port],
+            started_at=datetime(2026, 1, 1, 0, 0, 0),
+            finished_at=datetime(2026, 1, 1, 0, 0, 1),
+            results=[ps.PortResult(port, ps.PortState.OPEN, service="ssh")],
+        )
+
+    first, second = make("192.0.2.1", 22), make("192.0.2.2", 80)
+    json_path = tmp_path / "net.json"
+    ps.save_results([first, second], str(json_path))
+    data = json.loads(json_path.read_text())
+    assert [row["target_ip"] for row in data] == ["192.0.2.1", "192.0.2.2"]
+    assert data[0]["open_ports"][0]["port"] == 22
+    assert data[1]["open_ports"][0]["port"] == 80
+
+    text_path = tmp_path / "net.txt"
+    ps.save_results([first, second], str(text_path))
+    text = text_path.read_text()
+    assert "192.0.2.1" in text and "192.0.2.2" in text
+    assert "22" in text and "80" in text
+
+
+def test_save_results_empty_still_writes_a_file(tmp_path):
+    path = tmp_path / "empty.txt"
+    ps.save_results([], str(path))
+    assert "No hosts with open ports" in path.read_text()
+    json_path = tmp_path / "empty.json"
+    ps.save_results([], str(json_path))
+    assert json.loads(json_path.read_text()) == []
+
+
+def test_main_saves_every_live_host_in_a_cidr(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    live = [
+        ps.ScanResult(
+            target=ip,
+            target_ip=ip,
+            ports=[22],
+            started_at=datetime(2026, 1, 1, 0, 0, 0),
+            finished_at=datetime(2026, 1, 1, 0, 0, 1),
+            results=[ps.PortResult(22, ps.PortState.OPEN, service="ssh")],
+        )
+        for ip in ("192.0.2.1", "192.0.2.2")
+    ]
+
+    def fake_scan_network(cidr, ports, timeout, threads, max_hosts=256, show_filtered=False):
+        assert cidr == "192.0.2.0/30"
+        assert show_filtered is False
+        return live
+
+    monkeypatch.setattr(ps, "scan_network", fake_scan_network)
+    out = tmp_path / "out.json"
+    assert ps.main(["192.0.2.0/30", "--ports", "22", "-o", str(out)]) == 0
+    data = json.loads(out.read_text())
+    assert len(data) == 2
+    assert {row["target_ip"] for row in data} == {"192.0.2.1", "192.0.2.2"}
+
+
+def test_main_rejects_a_cidr_above_the_host_cap():
+    assert ps.main(["10.0.0.0/16", "--profile", "web"]) == 1
+    assert ps.main(["192.0.2.0/29", "--ports", "22", "--max-hosts", "2"]) == 1
+    assert ps.main(["192.0.2.0/29", "--ports", "22", "--max-hosts", "0"]) == 1

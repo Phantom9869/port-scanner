@@ -17,6 +17,7 @@ from pathlib import Path
 DEFAULT_TIMEOUT = 1.0
 DEFAULT_THREADS = 300
 THREADS_CAP     = 500
+DEFAULT_MAX_HOSTS = 256
 
 def _validate_timeout(timeout: float) -> float:
     """Require a positive, finite per-port timeout."""
@@ -32,6 +33,20 @@ def _validate_threads(threads: int) -> int:
     if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
         raise ValueError("Thread count must be an integer of at least 1.")
     return threads
+
+def _validate_max_hosts(max_hosts: int) -> int:
+    """Require a host cap of at least 1."""
+    if isinstance(max_hosts, bool) or not isinstance(max_hosts, int) or max_hosts < 1:
+        raise ValueError("Host limit must be an integer of at least 1.")
+    return max_hosts
+
+def _usable_host_count(net: ipaddress._BaseNetwork) -> int:
+    """How many addresses _resolve_targets would scan for this network."""
+    if net.num_addresses == 1:
+        return 1
+    if net.num_addresses == 2:
+        return 2
+    return int(net.num_addresses) - 2
 
 # ── Port profiles ─────────────────────────────────────────────────────
 
@@ -151,7 +166,10 @@ class ScanResult:
         content = (json.dumps(self.to_dict(), indent=2)
                    if p.suffix.lower() == ".json"
                    else self._as_text())
-        p.write_text(content)
+        try:
+            p.write_text(content, encoding="utf-8")
+        except OSError as exc:
+            raise ValueError(f"Could not write report to {path}: {exc}") from exc
         print(f"  Report saved → '{path}'")
 
     def _as_text(self) -> str:
@@ -167,6 +185,29 @@ class ScanResult:
             if r.risk_hint:
                 lines.append(f"{'':8} ⚠  {r.risk_hint}")
         return "\n".join(lines)
+
+def save_results(results: list["ScanResult"], path: str) -> None:
+    """Write one or more scan results to path.
+
+    A single result is saved the same way as ScanResult.save. Several
+    results become a JSON array (for .json) or text reports joined with
+    a blank line. An empty list still writes a file, so a CIDR scan
+    that found no open ports is recorded.
+    """
+    p = Path(path)
+    if p.suffix.lower() == ".json":
+        payload = results[0].to_dict() if len(results) == 1 else [r.to_dict() for r in results]
+        content = json.dumps(payload, indent=2)
+    elif not results:
+        content = "No hosts with open ports.\n"
+    else:
+        content = "\n\n".join(r._as_text() for r in results)
+    try:
+        p.write_text(content, encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"Could not write report to {path}: {exc}") from exc
+    print(f"  Report saved → '{path}'")
+
 
 # ── Scanning helpers ──────────────────────────────────────────────────
 
@@ -231,14 +272,30 @@ def _resolve_ports(
         return list(range(start, end + 1))
     raise ValueError("Specify --profile, --ports, or --range.")
 
-def _resolve_targets(target: str) -> list[tuple[str, str]]:
-    """Accept hostname, single IP, or CIDR. Returns [(display_name, ip), …]."""
+def _resolve_targets(
+    target: str,
+    max_hosts: int = DEFAULT_MAX_HOSTS,
+) -> list[tuple[str, str]]:
+    """Accept hostname, single IP, or CIDR. Returns [(display_name, ip), …].
+
+    A CIDR wider than ``max_hosts`` is refused before the address list
+    is built, so a typo like 10.0.0.0/8 cannot expand into millions of
+    targets.
+    """
+    max_hosts = _validate_max_hosts(max_hosts)
     try:
-        net   = ipaddress.ip_network(target, strict=False)
+        net = ipaddress.ip_network(target, strict=False)
+    except ValueError:
+        net = None
+    if net is not None:
+        count = _usable_host_count(net)
+        if count > max_hosts:
+            raise ValueError(
+                f"{target} has {count} hosts; the limit is {max_hosts}. "
+                "Use a tighter prefix or raise --max-hosts."
+            )
         hosts = list(net.hosts()) or [net.network_address]
         return [(str(h), str(h)) for h in hosts]
-    except ValueError:
-        pass
     try:
         ip = socket.gethostbyname(target)
         return [(target, ip)]
@@ -290,13 +347,15 @@ def scan_network(
     port_list:   list[int],
     timeout:     float = DEFAULT_TIMEOUT,
     max_threads: int   = DEFAULT_THREADS,
+    max_hosts:   int   = DEFAULT_MAX_HOSTS,
+    show_filtered: bool = False,
 ) -> list[ScanResult]:
     """
     Scan every host in a CIDR block.
     Hosts are scanned sequentially; ports within each host are threaded.
     Returns only results with at least one open port.
     """
-    targets = _resolve_targets(cidr)
+    targets = _resolve_targets(cidr, max_hosts=max_hosts)
     w = 58
     print(f"\n{'─'*w}")
     print(f"  Network Scan : {cidr}")
@@ -308,7 +367,7 @@ def scan_network(
     for i, (display, ip) in enumerate(targets, 1):
         print(f"  [{i}/{len(targets)}] {ip}")
         try:
-            r = _scan_host(display, ip, port_list, timeout, max_threads)
+            r = _scan_host(display, ip, port_list, timeout, max_threads, show_filtered)
             if r.open_ports:
                 live.append(r)
         except Exception as e:
@@ -376,6 +435,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Print filtered (timed-out) ports during scan")
     parser.add_argument("-o", "--output",       default=None,
                         help="Save report; format inferred from extension (.json or .txt)")
+    parser.add_argument("--max-hosts", type=int, default=DEFAULT_MAX_HOSTS, metavar="N",
+                        help=f"Maximum hosts to scan in a CIDR block (default {DEFAULT_MAX_HOSTS})")
     return parser
 
 
@@ -385,17 +446,21 @@ def main(argv=None) -> int:
     try:
         timeout = _validate_timeout(args.timeout)
         threads = _validate_threads(args.threads)
+        max_hosts = _validate_max_hosts(args.max_hosts)
         port_list = _resolve_ports(
             args.profile,
             *(args.range or (None, None)),
             args.ports,
         )
-        targets = _resolve_targets(args.target)
+        targets = _resolve_targets(args.target, max_hosts=max_hosts)
 
         if len(targets) > 1:
-            results = scan_network(args.target, port_list, timeout, threads)
-            if args.output and results:
-                results[0].save(args.output)
+            results = scan_network(
+                args.target, port_list, timeout, threads,
+                max_hosts=max_hosts, show_filtered=args.show_filtered,
+            )
+            if args.output:
+                save_results(results, args.output)
         else:
             display, ip = targets[0]
             result = _scan_host(display, ip, port_list,
