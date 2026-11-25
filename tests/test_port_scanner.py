@@ -331,3 +331,22 @@ def test_wide_ipv6_cidr_is_refused():
     assert len(ps._resolve_targets("2001:db8::/120")) == 255
     with pytest.raises(ValueError, match="the limit is 256"):
         ps._resolve_targets("2001:db8::/119")
+
+
+@pytest.mark.parametrize("target", ["", "   ", "\t"])
+def test_resolve_targets_rejects_blank(target):
+    with pytest.raises(ValueError, match="hostname, IP address, or CIDR"):
+        ps._resolve_targets(target)
+
+
+def test_main_rejects_blank_target():
+    assert ps.main(["", "--ports", "80"]) == 1
+    assert ps.main(["   ", "--profile", "web"]) == 1
+
+
+def test_main_returns_130_on_keyboard_interrupt(monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ps, "_scan_host", boom)
+    assert ps.main(["192.0.2.10", "--ports", "80"]) == 130

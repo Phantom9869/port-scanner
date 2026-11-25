@@ -294,6 +294,8 @@ def _resolve_targets(
     is built, so a typo like 10.0.0.0/8 cannot expand into millions of
     targets.
     """
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError("Target must be a hostname, IP address, or CIDR range.")
     max_hosts = _validate_max_hosts(max_hosts)
     try:
         net = ipaddress.ip_network(target, strict=False)
@@ -498,7 +500,7 @@ def main(argv=None) -> int:
         return 1
     except KeyboardInterrupt:
         print("\n  Scan interrupted.")
-        return 0
+        return 130
 
 
 if __name__ == "__main__":
