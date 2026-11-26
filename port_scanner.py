@@ -296,6 +296,7 @@ def _resolve_targets(
     """
     if not isinstance(target, str) or not target.strip():
         raise ValueError("Target must be a hostname, IP address, or CIDR range.")
+    target = target.strip()
     max_hosts = _validate_max_hosts(max_hosts)
     try:
         net = ipaddress.ip_network(target, strict=False)
@@ -382,6 +383,8 @@ def scan_network(
     Hosts are scanned sequentially; ports within each host are threaded.
     Returns only results with at least one open port.
     """
+    if isinstance(cidr, str):
+        cidr = cidr.strip()
     targets = _resolve_targets(cidr, max_hosts=max_hosts)
     w = 58
     print(f"\n{'─'*w}")
@@ -479,6 +482,7 @@ def main(argv=None) -> int:
             *(args.range or (None, None)),
             args.ports,
         )
+        args.target = args.target.strip()
         targets = _resolve_targets(args.target, max_hosts=max_hosts)
 
         if len(targets) > 1:

@@ -339,6 +339,24 @@ def test_resolve_targets_rejects_blank(target):
         ps._resolve_targets(target)
 
 
+def test_resolve_targets_strips_surrounding_whitespace():
+    assert ps._resolve_targets("  192.0.2.10  ") == [("192.0.2.10", "192.0.2.10")]
+    assert ps._resolve_targets("\t192.0.2.0/30\n") == [
+        ("192.0.2.1", "192.0.2.1"),
+        ("192.0.2.2", "192.0.2.2"),
+    ]
+    assert ps._resolve_targets("  2001:db8::1  ") == [("2001:db8::1", "2001:db8::1")]
+
+
+def test_resolve_targets_strips_whitespace_from_a_hostname(monkeypatch):
+    def fake_getaddrinfo(name, port, type=0):
+        assert name == "example.test"
+        return [(ps.socket.AF_INET, ps.socket.SOCK_STREAM, 0, "", ("203.0.113.5", 0))]
+
+    monkeypatch.setattr(ps.socket, "getaddrinfo", fake_getaddrinfo)
+    assert ps._resolve_targets("  example.test  ") == [("example.test", "203.0.113.5")]
+
+
 def test_main_rejects_blank_target():
     assert ps.main(["", "--ports", "80"]) == 1
     assert ps.main(["   ", "--profile", "web"]) == 1
