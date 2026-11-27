@@ -125,7 +125,7 @@ class PortResult:
     def to_dict(self) -> dict:
         return {
             "port": self.port, "state": self.state.value,
-            "service": self.service, "banner": self.banner,
+            "service": self.service, "banner": _sanitize_banner(self.banner),
             "risk_hint": self.risk_hint,
         }
 
@@ -188,7 +188,7 @@ class ScanResult:
             "", f"{'PORT':<8} {'SERVICE':<14} BANNER", "─" * 60,
         ]
         for r in self.open_ports:
-            lines.append(f"{r.port:<8} {r.service:<14} {r.banner}")
+            lines.append(f"{r.port:<8} {r.service:<14} {_sanitize_banner(r.banner)}")
             if r.risk_hint:
                 lines.append(f"{'':8} ⚠  {r.risk_hint}")
         return "\n".join(lines)
@@ -229,6 +229,23 @@ def _get_service(port: int) -> str:
     except OSError:
         return "?"
 
+def _sanitize_banner(text: str, limit: int = 80) -> str:
+    """Escape control characters in a service banner and cap its length.
+
+    Banners are attacker-controlled bytes from a remote port, so raw ESC
+    or other controls must not be written to the terminal or a report.
+    """
+    if not text:
+        return ""
+    out = "".join(
+        c if c.isprintable() else (
+            f"\\x{ord(c):02x}" if ord(c) < 256 else f"\\u{ord(c):04x}"
+        )
+        for c in text
+    )
+    return out if len(out) <= limit else out[: limit - 1] + "…"
+
+
 def _grab_banner(ip: str, port: int, timeout: float) -> str:
     try:
         with socket.socket(_ip_family(ip), socket.SOCK_STREAM) as s:
@@ -240,7 +257,8 @@ def _grab_banner(ip: str, port: int, timeout: float) -> str:
                 s.send(b"HEAD / HTTP/1.0\r\n\r\n")
                 raw = s.recv(1024)
             banner = raw.decode(errors="ignore").strip()
-            return banner.splitlines()[0][:80] if banner else ""
+            first = banner.splitlines()[0] if banner else ""
+            return _sanitize_banner(first)
     except Exception:
         return ""
 
@@ -433,7 +451,7 @@ def _print_summary(scan: ScanResult) -> None:
         print(f"\n  {'PORT':<8} {'SERVICE':<14} BANNER")
         print(f"  {'─'*50}")
         for r in scan.open_ports:
-            print(f"  {r.port:<8} {r.service:<14} {r.banner}")
+            print(f"  {r.port:<8} {r.service:<14} {_sanitize_banner(r.banner)}")
             if r.risk_hint:
                 print(f"  {'':8} ⚠  {r.risk_hint}")
     print(f"{'─'*w}\n")

@@ -368,3 +368,42 @@ def test_main_returns_130_on_keyboard_interrupt(monkeypatch):
 
     monkeypatch.setattr(ps, "_scan_host", boom)
     assert ps.main(["192.0.2.10", "--ports", "80"]) == 130
+
+
+def test_sanitize_banner_escapes_control_characters():
+    raw = "SSH-2.0-OpenSSH" + chr(0x1B) + "[31mowned" + chr(7)
+    cleaned = ps._sanitize_banner(raw)
+    assert cleaned == r"SSH-2.0-OpenSSH\x1b[31mowned\x07"
+    assert chr(0x1B) not in cleaned
+    assert chr(7) not in cleaned
+
+
+def test_sanitize_banner_leaves_plain_text_and_caps_length():
+    assert ps._sanitize_banner("OpenSSH") == "OpenSSH"
+    assert ps._sanitize_banner("") == ""
+    long = "A" * 200
+    cleaned = ps._sanitize_banner(long)
+    assert len(cleaned) == 80
+    assert cleaned.endswith("…")
+
+
+def test_reports_escape_control_characters_in_banners(tmp_path):
+    result = ps.ScanResult(
+        target="192.0.2.10",
+        target_ip="192.0.2.10",
+        ports=[22],
+        results=[
+            ps.PortResult(22, ps.PortState.OPEN, service="ssh",
+                          banner="OpenSSH" + chr(0x1B) + "[0m"),
+        ],
+    )
+    text_path = tmp_path / "report.txt"
+    json_path = tmp_path / "report.json"
+    result.save(str(text_path))
+    result.save(str(json_path))
+    text = text_path.read_text()
+    data = json.loads(json_path.read_text())
+    assert r"\x1b" in text
+    assert chr(0x1B) not in text
+    assert data["open_ports"][0]["banner"] == r"OpenSSH\x1b[0m"
+    assert chr(0x1B) not in data["open_ports"][0]["banner"]
