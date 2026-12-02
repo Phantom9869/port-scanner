@@ -357,6 +357,53 @@ def test_resolve_targets_strips_whitespace_from_a_hostname(monkeypatch):
     assert ps._resolve_targets("  example.test  ") == [("example.test", "203.0.113.5")]
 
 
+def test_resolve_targets_accepts_http_urls(monkeypatch):
+    def fake_getaddrinfo(name, port, type=0):
+        assert name == "example.test"
+        return [(ps.socket.AF_INET, ps.socket.SOCK_STREAM, 0, "", ("203.0.113.5", 0))]
+
+    monkeypatch.setattr(ps.socket, "getaddrinfo", fake_getaddrinfo)
+    assert ps._resolve_targets("https://example.test/path?q=1") == [
+        ("example.test", "203.0.113.5")
+    ]
+    assert ps._resolve_targets("http://example.test:8443/") == [
+        ("example.test", "203.0.113.5")
+    ]
+
+
+def test_resolve_targets_url_with_ipv4_literal():
+    assert ps._resolve_targets("https://192.0.2.10/foo") == [
+        ("192.0.2.10", "192.0.2.10")
+    ]
+
+
+def test_resolve_targets_url_with_ipv6_literal():
+    assert ps._resolve_targets("https://[2001:db8::1]/") == [
+        ("2001:db8::1", "2001:db8::1")
+    ]
+
+
+def test_resolve_targets_rejects_url_credentials():
+    with pytest.raises(ValueError, match="credentials"):
+        ps._resolve_targets("https://user:pass@example.test/")
+
+
+def test_resolve_targets_rejects_non_http_scheme():
+    with pytest.raises(ValueError, match="only http and https"):
+        ps._resolve_targets("ftp://example.test/")
+
+
+def test_resolve_targets_bare_cidr_is_unchanged():
+    assert ps._resolve_targets("192.0.2.0/30") == [
+        ("192.0.2.1", "192.0.2.1"),
+        ("192.0.2.2", "192.0.2.2"),
+    ]
+
+
+def test_main_rejects_url_credentials():
+    assert ps.main(["https://user:secret@192.0.2.10/", "--ports", "80"]) == 1
+
+
 def test_main_rejects_blank_target():
     assert ps.main(["", "--ports", "80"]) == 1
     assert ps.main(["   ", "--profile", "web"]) == 1

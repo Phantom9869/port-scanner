@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # ── Constants ─────────────────────────────────────────────────────────
 
@@ -302,19 +303,40 @@ def _resolve_ports(
         return list(range(start, end + 1))
     raise ValueError("Specify --profile, --ports, or --range.")
 
+def _host_from_url(target: str) -> str | None:
+    """Return the host from an http(s) URL, or None if target is not a URL.
+
+    Credentials are refused so a pasted ``https://user:pass@host/`` cannot
+    leak into DNS or the report. A bare hostname or CIDR is left alone.
+    """
+    if "://" not in target:
+        return None
+    parts = urlsplit(target)
+    if parts.scheme not in {"http", "https"}:
+        raise ValueError("only http and https targets are supported")
+    if parts.username or parts.password:
+        raise ValueError("credentials in the target URL are not allowed")
+    if not parts.hostname:
+        raise ValueError("Target must be a hostname, IP address, or CIDR range.")
+    return parts.hostname
+
+
 def _resolve_targets(
     target: str,
     max_hosts: int = DEFAULT_MAX_HOSTS,
 ) -> list[tuple[str, str]]:
-    """Accept hostname, single IP, or CIDR. Returns [(display_name, ip), …].
+    """Accept hostname, single IP, CIDR, or an http(s) URL.
 
-    A CIDR wider than ``max_hosts`` is refused before the address list
-    is built, so a typo like 10.0.0.0/8 cannot expand into millions of
-    targets.
+    Returns [(display_name, ip), …]. A CIDR wider than ``max_hosts`` is
+    refused before the address list is built, so a typo like 10.0.0.0/8
+    cannot expand into millions of targets.
     """
     if not isinstance(target, str) or not target.strip():
         raise ValueError("Target must be a hostname, IP address, or CIDR range.")
     target = target.strip()
+    host = _host_from_url(target)
+    if host is not None:
+        target = host
     max_hosts = _validate_max_hosts(max_hosts)
     try:
         net = ipaddress.ip_network(target, strict=False)

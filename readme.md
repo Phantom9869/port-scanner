@@ -1,8 +1,8 @@
 # Port Scanner
 
 A command-line TCP port scanner. It can scan an IPv4 or IPv6 address, a
-hostname, or a CIDR block, grab banners from open ports, and print short
-risk hints for common services.
+hostname, a CIDR block, or an http(s) URL, grab banners from open ports,
+and print short risk hints for common services.
 
 ## Install
 
@@ -27,9 +27,10 @@ scan 192.0.2.0/30 --profile web -o report.json
 scan example.com --profile web -t 0.5 -T 50
 ```
 
-`TARGET` may be an IPv4 or IPv6 address, a hostname, or a CIDR block.
-A CIDR is limited to 256 hosts by default; pass `--max-hosts` to raise
-that cap.
+`TARGET` may be an IPv4 or IPv6 address, a hostname, a CIDR block, or an
+`http://` or `https://` URL (the host is used; path, port, and query are
+ignored). Credentials in a URL are rejected. A CIDR is limited to 256
+hosts by default; pass `--max-hosts` to raise that cap.
 
 | Flag | Description |
 |---|---|
