@@ -454,3 +454,29 @@ def test_reports_escape_control_characters_in_banners(tmp_path):
     assert chr(0x1B) not in text
     assert data["open_ports"][0]["banner"] == r"OpenSSH\x1b[0m"
     assert chr(0x1B) not in data["open_ports"][0]["banner"]
+
+
+
+def test_save_rejects_a_directory(tmp_path):
+    result = ps.ScanResult(
+        target="192.0.2.10",
+        target_ip="192.0.2.10",
+        ports=[80],
+        results=[ps.PortResult(80, ps.PortState.OPEN, service="http")],
+    )
+    with pytest.raises(ValueError, match="directory, not a file"):
+        result.save(str(tmp_path))
+    # The directory must be left empty — nothing written into it.
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_save_results_rejects_a_directory(tmp_path):
+    result = ps.ScanResult(
+        target="192.0.2.10",
+        target_ip="192.0.2.10",
+        ports=[80],
+        results=[ps.PortResult(80, ps.PortState.OPEN, service="http")],
+    )
+    with pytest.raises(ValueError, match="directory, not a file"):
+        ps.save_results([result], str(tmp_path))
+    assert list(tmp_path.iterdir()) == []

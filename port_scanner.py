@@ -170,7 +170,7 @@ class ScanResult:
 
     def save(self, path: str) -> None:
         """Infer format from extension — .json or plain text for everything else."""
-        p = Path(path)
+        p = _require_output_file(path)
         content = (json.dumps(self.to_dict(), indent=2)
                    if p.suffix.lower() == ".json"
                    else self._as_text())
@@ -194,6 +194,14 @@ class ScanResult:
                 lines.append(f"{'':8} ⚠  {r.risk_hint}")
         return "\n".join(lines)
 
+def _require_output_file(path: str) -> Path:
+    """Resolve a report path, refusing a directory so we never write into one."""
+    output = Path(path)
+    if output.is_dir():
+        raise ValueError(f"Output path is a directory, not a file: '{path}'")
+    return output
+
+
 def save_results(results: list["ScanResult"], path: str) -> None:
     """Write one or more scan results to path.
 
@@ -202,7 +210,7 @@ def save_results(results: list["ScanResult"], path: str) -> None:
     a blank line. An empty list still writes a file, so a CIDR scan
     that found no open ports is recorded.
     """
-    p = Path(path)
+    p = _require_output_file(path)
     if p.suffix.lower() == ".json":
         payload = results[0].to_dict() if len(results) == 1 else [r.to_dict() for r in results]
         content = json.dumps(payload, indent=2)
