@@ -329,22 +329,75 @@ def _host_from_url(target: str) -> str | None:
     return parts.hostname
 
 
-def _resolve_targets(
-    target: str,
-    max_hosts: int = DEFAULT_MAX_HOSTS,
-) -> list[tuple[str, str]]:
-    """Accept hostname, single IP, CIDR, or an http(s) URL.
+def _parse_port(value: str) -> int:
+    if not value.isdigit():
+        raise ValueError("Port must be an integer in the range 1–65535.")
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"Port {port} out of range 1–65535.")
+    return port
 
-    Returns [(display_name, ip), …]. A CIDR wider than ``max_hosts`` is
-    refused before the address list is built, so a typo like 10.0.0.0/8
-    cannot expand into millions of targets.
+
+def _parse_scan_target(target: str) -> tuple[str, int | None]:
+    """Split a target into (host or CIDR, explicit port or None).
+
+    An http(s) URL may carry a port (``https://host:8443/``). A bare
+    ``host:port`` or ``[IPv6]:port`` is also accepted. A CIDR, a plain
+    hostname, or an IPv6 literal without brackets is returned unchanged
+    with no port. Credentials in a URL are still refused.
     """
     if not isinstance(target, str) or not target.strip():
         raise ValueError("Target must be a hostname, IP address, or CIDR range.")
     target = target.strip()
     host = _host_from_url(target)
     if host is not None:
-        target = host
+        try:
+            port = urlsplit(target).port
+        except ValueError as exc:
+            raise ValueError("Port must be an integer in the range 1–65535.") from exc
+        return host, port
+
+    if target.startswith("[") and "]" in target:
+        close = target.index("]")
+        host = target[1:close]
+        rest = target[close + 1 :]
+        if rest.startswith(":"):
+            return host, _parse_port(rest[1:].split("/", 1)[0])
+        if rest in ("",) or rest.startswith("/"):
+            return host, None
+        raise ValueError("Target must be a hostname, IP address, or CIDR range.")
+
+    # A single colon with a numeric port, e.g. example.com:8443 or 192.0.2.1:22.
+    # IPv6 literals have more than one colon and are left alone here.
+    if target.count(":") == 1:
+        host, port_text = target.rsplit(":", 1)
+        port_text = port_text.split("/", 1)[0]
+        if host and (port_text.isdigit() or port_text == ""):
+            return host, _parse_port(port_text)
+    return target, None
+
+
+def _with_explicit_port(port_list: list[int], port: int | None) -> list[int]:
+    """Return port_list, adding an explicit target port when it is missing."""
+    if port is None or port in port_list:
+        return list(port_list)
+    return sorted(set(port_list) | {port})
+
+
+def _resolve_targets(
+    target: str,
+    max_hosts: int = DEFAULT_MAX_HOSTS,
+) -> list[tuple[str, str]]:
+    """Accept hostname, single IP, CIDR, an http(s) URL, or host:port.
+
+    Returns [(display_name, ip), …]. A CIDR wider than ``max_hosts`` is
+    refused before the address list is built, so a typo like 10.0.0.0/8
+    cannot expand into millions of targets. An explicit port is stripped
+    before resolution; callers can read it with ``_parse_scan_target``.
+    """
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError("Target must be a hostname, IP address, or CIDR range.")
+    target, _port = _parse_scan_target(target.strip())
     max_hosts = _validate_max_hosts(max_hosts)
     try:
         net = ipaddress.ip_network(target, strict=False)
@@ -433,6 +486,8 @@ def scan_network(
     """
     if isinstance(cidr, str):
         cidr = cidr.strip()
+        _, extra_port = _parse_scan_target(cidr)
+        port_list = _with_explicit_port(port_list, extra_port)
     targets = _resolve_targets(cidr, max_hosts=max_hosts)
     w = 58
     print(f"\n{'─'*w}")
@@ -495,7 +550,7 @@ def build_parser() -> argparse.ArgumentParser:
                     "risk hints, profiles, and CIDR support",
     )
     parser.add_argument("target",
-                        help="IP, hostname, or CIDR block (e.g. 192.168.1.0/24)")
+                        help="IP, hostname, CIDR, http(s) URL, or host:port")
 
     pg = parser.add_mutually_exclusive_group(required=True)
     pg.add_argument("--profile", choices=list(PROFILES),
@@ -531,6 +586,8 @@ def main(argv=None) -> int:
             args.ports,
         )
         args.target = args.target.strip()
+        _, extra_port = _parse_scan_target(args.target)
+        port_list = _with_explicit_port(port_list, extra_port)
         targets = _resolve_targets(args.target, max_hosts=max_hosts)
 
         if len(targets) > 1:

@@ -400,6 +400,80 @@ def test_resolve_targets_bare_cidr_is_unchanged():
     ]
 
 
+def test_parse_scan_target_reads_url_and_host_port():
+    assert ps._parse_scan_target("https://example.test:8443/path") == (
+        "example.test", 8443
+    )
+    assert ps._parse_scan_target("http://example.test/path") == (
+        "example.test", None
+    )
+    assert ps._parse_scan_target("example.test:8443") == ("example.test", 8443)
+    assert ps._parse_scan_target("192.0.2.10:22") == ("192.0.2.10", 22)
+    assert ps._parse_scan_target("[2001:db8::1]:443") == ("2001:db8::1", 443)
+    assert ps._parse_scan_target("2001:db8::1") == ("2001:db8::1", None)
+    assert ps._parse_scan_target("192.0.2.0/30") == ("192.0.2.0/30", None)
+
+
+def test_parse_scan_target_rejects_a_bad_port():
+    with pytest.raises(ValueError, match="Port"):
+        ps._parse_scan_target("example.test:0")
+    with pytest.raises(ValueError, match="Port"):
+        ps._parse_scan_target("example.test:70000")
+    with pytest.raises(ValueError, match="Port"):
+        ps._parse_scan_target("https://example.test:99999/")
+
+
+def test_resolve_targets_strips_a_bare_host_port(monkeypatch):
+    def fake_getaddrinfo(name, port, type=0):
+        assert name == "example.test"
+        return [(ps.socket.AF_INET, ps.socket.SOCK_STREAM, 0, "", ("203.0.113.5", 0))]
+
+    monkeypatch.setattr(ps.socket, "getaddrinfo", fake_getaddrinfo)
+    assert ps._resolve_targets("example.test:8443") == [
+        ("example.test", "203.0.113.5")
+    ]
+    assert ps._resolve_targets("[2001:db8::1]:443") == [
+        ("2001:db8::1", "2001:db8::1")
+    ]
+
+
+def test_with_explicit_port_adds_a_missing_port():
+    assert ps._with_explicit_port([80, 443], 8443) == [80, 443, 8443]
+    assert ps._with_explicit_port([80, 443], 443) == [80, 443]
+    assert ps._with_explicit_port([80, 443], None) == [80, 443]
+
+
+def test_main_includes_url_port_in_the_scan(monkeypatch):
+    seen = {}
+
+    def fake_scan_host(display, ip, port_list, timeout, max_threads, show_filtered=False):
+        seen["ports"] = list(port_list)
+        seen["target"] = (display, ip)
+        return ps.ScanResult(target=display, target_ip=ip, ports=port_list)
+
+    def fake_getaddrinfo(name, port, type=0):
+        assert name == "192.0.2.10"
+        return [(ps.socket.AF_INET, ps.socket.SOCK_STREAM, 0, "", ("192.0.2.10", 0))]
+
+    monkeypatch.setattr(ps, "_scan_host", fake_scan_host)
+    monkeypatch.setattr(ps.socket, "getaddrinfo", fake_getaddrinfo)
+    assert ps.main(["https://192.0.2.10:8443/", "--ports", "80", "443"]) == 0
+    assert seen["ports"] == [80, 443, 8443]
+    assert seen["target"] == ("192.0.2.10", "192.0.2.10")
+
+
+def test_main_includes_host_port_in_the_scan(monkeypatch):
+    seen = {}
+
+    def fake_scan_host(display, ip, port_list, timeout, max_threads, show_filtered=False):
+        seen["ports"] = list(port_list)
+        return ps.ScanResult(target=display, target_ip=ip, ports=port_list)
+
+    monkeypatch.setattr(ps, "_scan_host", fake_scan_host)
+    assert ps.main(["192.0.2.10:22", "--profile", "web"]) == 0
+    assert 22 in seen["ports"]
+
+
 def test_main_rejects_url_credentials():
     assert ps.main(["https://user:secret@192.0.2.10/", "--ports", "80"]) == 1
 
