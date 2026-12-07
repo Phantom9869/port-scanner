@@ -85,6 +85,12 @@ def test_validate_threads_rejects_invalid(threads):
 def test_validate_threads_accepts_positive_int():
     assert ps._validate_threads(1) == 1
     assert ps._validate_threads(16) == 16
+    assert ps._validate_threads(ps.THREADS_CAP) == ps.THREADS_CAP
+
+
+def test_validate_threads_rejects_above_cap():
+    with pytest.raises(ValueError, match="at most 500"):
+        ps._validate_threads(ps.THREADS_CAP + 1)
 
 
 def test_scan_one_open_closed_filtered(monkeypatch):
@@ -159,6 +165,7 @@ def test_main_rejects_bad_timeout_and_threads():
     assert ps.main(["192.0.2.10", "--ports", "80", "-t", "0"]) == 1
     assert ps.main(["192.0.2.10", "--ports", "80", "-t", "-1"]) == 1
     assert ps.main(["192.0.2.10", "--ports", "80", "-T", "0"]) == 1
+    assert ps.main(["192.0.2.10", "--ports", "80", "-T", "501"]) == 1
 
 
 def test_main_rejects_bad_ports():

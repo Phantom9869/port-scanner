@@ -30,9 +30,11 @@ def _validate_timeout(timeout: float) -> float:
     return value
 
 def _validate_threads(threads: int) -> int:
-    """Require a thread count of at least 1."""
+    """Require a thread count of at least 1 and at most THREADS_CAP."""
     if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
         raise ValueError("Thread count must be an integer of at least 1.")
+    if threads > THREADS_CAP:
+        raise ValueError(f"Thread count must be at most {THREADS_CAP}.")
     return threads
 
 def _validate_max_hosts(max_hosts: int) -> int:
@@ -563,7 +565,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-t", "--timeout",      type=float, default=DEFAULT_TIMEOUT,
                         help=f"Per-port timeout in seconds (default {DEFAULT_TIMEOUT})")
     parser.add_argument("-T", "--threads",      type=int,   default=DEFAULT_THREADS,
-                        help=f"Thread pool size (default {DEFAULT_THREADS})")
+                        help=f"Thread pool size (default {DEFAULT_THREADS}, cap {THREADS_CAP})")
     parser.add_argument("--show-filtered",      action="store_true",
                         help="Print filtered (timed-out) ports during scan")
     parser.add_argument("-o", "--output",       default=None,
