@@ -1,5 +1,7 @@
 # port_scanner.py
 import errno
+import csv
+import io
 import json
 import socket
 import sys
@@ -171,11 +173,15 @@ class ScanResult:
         }
 
     def save(self, path: str) -> None:
-        """Infer format from extension — .json or plain text for everything else."""
+        """Infer format from extension — .json, .csv, or plain text for everything else."""
         p = _require_output_file(path)
-        content = (json.dumps(self.to_dict(), indent=2)
-                   if p.suffix.lower() == ".json"
-                   else self._as_text())
+        suffix = p.suffix.lower()
+        if suffix == ".json":
+            content = json.dumps(self.to_dict(), indent=2)
+        elif suffix == ".csv":
+            content = _results_as_csv([self])
+        else:
+            content = self._as_text()
         try:
             p.write_text(content, encoding="utf-8")
         except OSError as exc:
@@ -195,6 +201,31 @@ class ScanResult:
             if r.risk_hint:
                 lines.append(f"{'':8} ⚠  {r.risk_hint}")
         return "\n".join(lines)
+
+CSV_COLUMNS = ["target", "target_ip", "port", "state", "service", "banner", "risk_hint"]
+
+
+def _csv_safe(value: str) -> str:
+    """Keep spreadsheet apps from running a banner that starts like a formula."""
+    if value and value[0] in "=+-@\t\r":
+        return "'" + value
+    return value
+
+
+def _results_as_csv(results: list["ScanResult"]) -> str:
+    """One row per open port, with the host it belongs to."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(CSV_COLUMNS)
+    for scan in results:
+        for r in scan.open_ports:
+            writer.writerow([
+                scan.target, scan.target_ip, r.port, r.state.value,
+                _csv_safe(r.service), _csv_safe(_sanitize_banner(r.banner)),
+                _csv_safe(r.risk_hint),
+            ])
+    return buf.getvalue()
+
 
 def _require_output_file(path: str) -> Path:
     """Resolve a report path, refusing a directory so we never write into one."""
@@ -216,6 +247,8 @@ def save_results(results: list["ScanResult"], path: str) -> None:
     if p.suffix.lower() == ".json":
         payload = results[0].to_dict() if len(results) == 1 else [r.to_dict() for r in results]
         content = json.dumps(payload, indent=2)
+    elif p.suffix.lower() == ".csv":
+        content = _results_as_csv(results)
     elif not results:
         content = "No hosts with open ports.\n"
     else:
@@ -569,7 +602,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--show-filtered",      action="store_true",
                         help="Print filtered (timed-out) ports during scan")
     parser.add_argument("-o", "--output",       default=None,
-                        help="Save report; format inferred from extension (.json or .txt)")
+                        help="Save report; format inferred from extension (.json, .csv or .txt)")
     parser.add_argument("--max-hosts", type=int, default=DEFAULT_MAX_HOSTS, metavar="N",
                         help=f"Maximum hosts to scan in a CIDR block (default {DEFAULT_MAX_HOSTS})")
     return parser

@@ -1,3 +1,4 @@
+import csv
 import errno
 import json
 from unittest.mock import patch
@@ -561,3 +562,47 @@ def test_save_results_rejects_a_directory(tmp_path):
     with pytest.raises(ValueError, match="directory, not a file"):
         ps.save_results([result], str(tmp_path))
     assert list(tmp_path.iterdir()) == []
+
+
+def _csv_scan(target="192.0.2.10", results=None):
+    return ps.ScanResult(target=target, target_ip=target, ports=[22, 80, 443],
+                         results=results or [])
+
+
+def test_save_csv_lists_open_ports(tmp_path):
+    scan = _csv_scan(results=[
+        ps.PortResult(22, ps.PortState.OPEN, service="ssh", banner="SSH-2.0-OpenSSH_9.6"),
+        ps.PortResult(80, ps.PortState.CLOSED),
+        ps.PortResult(443, ps.PortState.OPEN, service="https", banner='nginx, "edge"'),
+    ])
+    path = tmp_path / "report.csv"
+    scan.save(str(path))
+    rows = list(csv.reader(path.read_text(encoding="utf-8").splitlines()))
+    assert rows[0] == ["target", "target_ip", "port", "state", "service", "banner", "risk_hint"]
+    assert [r[2] for r in rows[1:]] == ["22", "443"]
+    assert rows[1][:6] == ["192.0.2.10", "192.0.2.10", "22", "open", "ssh", "SSH-2.0-OpenSSH_9.6"]
+    assert rows[2][5] == 'nginx, "edge"'
+
+
+def test_save_results_csv_combines_hosts_and_handles_none_open(tmp_path):
+    a = _csv_scan("192.0.2.1", [ps.PortResult(22, ps.PortState.OPEN, service="ssh")])
+    b = _csv_scan("192.0.2.2", [ps.PortResult(80, ps.PortState.FILTERED)])
+    path = tmp_path / "net.CSV"
+    ps.save_results([a, b], str(path))
+    rows = list(csv.reader(path.read_text(encoding="utf-8").splitlines()))
+    assert len(rows) == 2
+    assert rows[1][0] == "192.0.2.1" and rows[1][2] == "22"
+
+    empty = tmp_path / "empty.csv"
+    ps.save_results([], str(empty))
+    assert empty.read_text(encoding="utf-8") == ",".join(ps.CSV_COLUMNS) + "\n"
+
+
+def test_csv_neutralizes_formula_like_banners(tmp_path):
+    scan = _csv_scan(results=[
+        ps.PortResult(80, ps.PortState.OPEN, service="http", banner="=HYPERLINK(1)"),
+    ])
+    path = tmp_path / "f.csv"
+    scan.save(str(path))
+    rows = list(csv.reader(path.read_text(encoding="utf-8").splitlines()))
+    assert rows[1][5] == "'=HYPERLINK(1)"

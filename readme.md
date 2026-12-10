@@ -42,7 +42,7 @@ URL are rejected. A CIDR is limited to 256 hosts by default; pass
 | `-t`, `--timeout` | Per-port timeout in seconds (default 1). |
 | `-T`, `--threads` | Thread pool size (default 300, cap 500). |
 | `--show-filtered` | Print filtered (timed-out) ports during the scan. |
-| `-o`, `--output` | Save a report. A `.json` extension writes JSON; anything else writes text. |
+| `-o`, `--output` | Save a report. A `.json` extension writes JSON, `.csv` writes one row per open port (with a header row), and anything else writes text. |
 | `--max-hosts N` | Maximum hosts to scan in a CIDR block (default 256). |
 
 One of `--profile`, `--ports`, or `--range` is required.
